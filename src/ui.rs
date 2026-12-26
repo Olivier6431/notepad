@@ -383,8 +383,11 @@ impl Notepad {
         let gutter_width = digits as f32 * self.font_size * 0.6 + 20.0;
         let line_number_color = iced::Color { a: 0.45, ..bg_text };
 
-        let font_name: &'static str =
-            Box::leak(self.font_family.clone().into_boxed_str());
+        let font_name: &'static str = crate::FONT_FAMILIES
+            .iter()
+            .copied()
+            .find(|&family| family == self.font_family)
+            .unwrap_or(crate::DEFAULT_FONT_FAMILY);
         let editor_font = Font::with_name(font_name);
 
         let line_height = self.font_size * 1.3;

@@ -47,6 +47,7 @@ pub struct Document {
     pub last_edit_time: Option<Instant>,
     pub line_ending: LineEnding,
     pub encoding: &'static encoding_rs::Encoding,
+    pub has_bom: bool,
     pub scroll_offset: f32,
     pub status_message: Option<String>,
     pub max_undo: usize,
@@ -73,6 +74,7 @@ impl Default for Document {
             last_edit_time: None,
             line_ending: LineEnding::Lf,
             encoding: encoding_rs::UTF_8,
+            has_bom: false,
             scroll_offset: 0.0,
             max_undo: MAX_UNDO_HISTORY,
             status_message: None,
@@ -99,19 +101,56 @@ impl Document {
         }
     }
 
-    pub fn encode_content(&self) -> Vec<u8> {
-        let content = self.content.text();
-        if self.encoding != encoding_rs::UTF_8 {
-            let (encoded, _, _) = self.encoding.encode(&content);
-            encoded.into_owned()
-        } else {
-            content.into_bytes()
+    /// The BOM to write back, or empty if the file had none.
+    fn bom(&self) -> &'static [u8] {
+        if !self.has_bom {
+            return &[];
         }
+        match self.encoding {
+            e if e == encoding_rs::UTF_8 => &[0xEF, 0xBB, 0xBF],
+            e if e == encoding_rs::UTF_16LE => &[0xFF, 0xFE],
+            e if e == encoding_rs::UTF_16BE => &[0xFE, 0xFF],
+            _ => &[],
+        }
+    }
+
+    pub fn encode_content(&self) -> Vec<u8> {
+        // The editor tags each line with its own ending, and newly typed lines
+        // always get LF — so normalize to the document's ending before writing,
+        // otherwise editing a CRLF file leaves it with mixed endings.
+        let content = match self.line_ending {
+            LineEnding::Lf => self.content.text().replace("\r\n", "\n"),
+            LineEnding::CrLf => self.content.text().replace("\r\n", "\n").replace('\n', "\r\n"),
+        };
+
+        let mut bytes = self.bom().to_vec();
+        let big_endian = self.encoding == encoding_rs::UTF_16BE;
+
+        if big_endian || self.encoding == encoding_rs::UTF_16LE {
+            // encoding_rs maps the UTF-16 labels to UTF-8 on output (per the
+            // Encoding Standard), so encode() would silently write UTF-8 here.
+            bytes.reserve(content.len() * 2);
+            for unit in content.encode_utf16() {
+                let pair = if big_endian {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                };
+                bytes.extend_from_slice(&pair);
+            }
+        } else if self.encoding == encoding_rs::UTF_8 {
+            bytes.extend_from_slice(content.as_bytes());
+        } else {
+            let (encoded, _, _) = self.encoding.encode(&content);
+            bytes.extend_from_slice(&encoded);
+        }
+
+        bytes
     }
 
     pub fn update_stats_cache(&mut self) {
         let text = self.content.text();
-        self.cached_char_count = text.len();
+        self.cached_char_count = text.chars().count();
         self.cached_word_count = text.split_whitespace().count();
     }
 }
@@ -512,6 +551,113 @@ mod tests {
         let mut doc = Document::default();
         doc.is_modified = true;
         assert_eq!(doc.title_label(), "Sans titre *");
+    }
+
+    // --- Document::encode_content ---
+
+    fn doc_with(text: &str, line_ending: LineEnding) -> Document {
+        Document {
+            content: text_editor::Content::with_text(text),
+            line_ending,
+            ..Document::default()
+        }
+    }
+
+    #[test]
+    fn encode_keeps_crlf() {
+        let doc = doc_with("a\r\nb\r\nc", LineEnding::CrLf);
+        assert_eq!(doc.encode_content(), b"a\r\nb\r\nc");
+    }
+
+    #[test]
+    fn encode_normalizes_mixed_to_crlf() {
+        // A line typed into a CRLF file gets an LF ending from the editor
+        let doc = doc_with("a\r\nb\nc", LineEnding::CrLf);
+        assert_eq!(doc.encode_content(), b"a\r\nb\r\nc");
+    }
+
+    #[test]
+    fn encode_normalizes_mixed_to_lf() {
+        let doc = doc_with("a\r\nb\nc", LineEnding::Lf);
+        assert_eq!(doc.encode_content(), b"a\nb\nc");
+    }
+
+    #[test]
+    fn encode_crlf_is_idempotent() {
+        let doc = doc_with("a\r\nb", LineEnding::CrLf);
+        let once = doc.encode_content();
+        let twice = doc_with(
+            std::str::from_utf8(&once).unwrap(),
+            LineEnding::CrLf,
+        )
+        .encode_content();
+        assert_eq!(once, twice);
+    }
+
+    fn doc_with_encoding(
+        text: &str,
+        encoding: &'static encoding_rs::Encoding,
+        has_bom: bool,
+    ) -> Document {
+        Document {
+            content: text_editor::Content::with_text(text),
+            encoding,
+            has_bom,
+            ..Document::default()
+        }
+    }
+
+    #[test]
+    fn encode_utf16le_writes_code_units() {
+        let doc = doc_with_encoding("Hi", encoding_rs::UTF_16LE, true);
+        assert_eq!(doc.encode_content(), vec![0xFF, 0xFE, 0x48, 0x00, 0x69, 0x00]);
+    }
+
+    #[test]
+    fn encode_utf16be_writes_code_units() {
+        let doc = doc_with_encoding("Hi", encoding_rs::UTF_16BE, true);
+        assert_eq!(doc.encode_content(), vec![0xFE, 0xFF, 0x00, 0x48, 0x00, 0x69]);
+    }
+
+    #[test]
+    fn encode_utf16_handles_surrogate_pairs() {
+        // U+1F600 needs a surrogate pair in UTF-16
+        let doc = doc_with_encoding("😀", encoding_rs::UTF_16LE, false);
+        assert_eq!(doc.encode_content(), vec![0x3D, 0xD8, 0x00, 0xDE]);
+    }
+
+    #[test]
+    fn encode_keeps_utf8_bom() {
+        let doc = doc_with_encoding("Hi", encoding_rs::UTF_8, true);
+        assert_eq!(doc.encode_content(), b"\xEF\xBB\xBFHi");
+    }
+
+    #[test]
+    fn encode_adds_no_bom_when_absent() {
+        let doc = doc_with_encoding("Hi", encoding_rs::UTF_8, false);
+        assert_eq!(doc.encode_content(), b"Hi");
+    }
+
+    #[test]
+    fn encode_latin1_has_no_bom() {
+        let doc = doc_with_encoding("Helloé", encoding_rs::WINDOWS_1252, false);
+        assert_eq!(doc.encode_content(), vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0xE9]);
+    }
+
+    // --- Document::update_stats_cache ---
+
+    #[test]
+    fn char_count_counts_chars_not_bytes() {
+        let mut doc = doc_with("café", LineEnding::Lf);
+        doc.update_stats_cache();
+        assert_eq!(doc.cached_char_count, 4);
+    }
+
+    #[test]
+    fn char_count_empty_document_is_zero() {
+        let mut doc = Document::default();
+        doc.update_stats_cache();
+        assert_eq!(doc.cached_char_count, 0);
     }
 
     // --- Notepad::title ---

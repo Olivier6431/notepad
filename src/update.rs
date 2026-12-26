@@ -871,11 +871,12 @@ impl Notepad {
         };
 
         let file_size_mb = bytes.len() as u64 / (1024 * 1024);
-        let (content_text, detected_encoding) = Self::decode_bytes(&bytes);
+        let (content_text, detected_encoding, has_bom) = Self::decode_bytes(&bytes);
 
         let doc = self.active_doc_mut();
         doc.line_ending = LineEnding::detect(&content_text);
         doc.encoding = detected_encoding;
+        doc.has_bom = has_bom;
         let mut content = text_editor::Content::with_text(&content_text);
         content.perform(text_editor::Action::Move(
             text_editor::Motion::DocumentEnd,
@@ -1062,7 +1063,7 @@ impl Notepad {
             }
         };
 
-        let (content_text, detected_encoding) = Self::decode_bytes(&bytes);
+        let (content_text, detected_encoding, has_bom) = Self::decode_bytes(&bytes);
 
         let name = path
             .file_name()
@@ -1073,6 +1074,7 @@ impl Notepad {
         let doc = self.active_doc_mut();
         doc.line_ending = LineEnding::detect(&content_text);
         doc.encoding = detected_encoding;
+        doc.has_bom = has_bom;
         let mut content = text_editor::Content::with_text(&content_text);
         content.perform(text_editor::Action::Move(
             text_editor::Motion::DocumentEnd,
@@ -1097,22 +1099,24 @@ impl Notepad {
         doc.update_stats_cache();
     }
 
-    fn decode_bytes(bytes: &[u8]) -> (String, &'static encoding_rs::Encoding) {
+    /// Returns the decoded text, the detected encoding, and whether a BOM was
+    /// present (so saving can write it back).
+    fn decode_bytes(bytes: &[u8]) -> (String, &'static encoding_rs::Encoding, bool) {
         // 1. Check BOM
         if let Some((enc, bom_len)) = encoding_rs::Encoding::for_bom(bytes) {
             let (text, _, _) = enc.decode(&bytes[bom_len..]);
-            return (text.into_owned(), enc);
+            return (text.into_owned(), enc, true);
         }
 
         // 2. Try UTF-8
         let (text, encoding, had_errors) = encoding_rs::UTF_8.decode(bytes);
         if !had_errors {
-            return (text.into_owned(), encoding);
+            return (text.into_owned(), encoding, false);
         }
 
         // 3. Fallback to Windows-1252 (Latin)
         let (text, encoding, _) = encoding_rs::WINDOWS_1252.decode(bytes);
-        (text.into_owned(), encoding)
+        (text.into_owned(), encoding, false)
     }
 
     fn save_as(&self) -> Task<Message> {
@@ -1712,36 +1716,77 @@ mod tests {
     #[test]
     fn decode_utf8_bytes() {
         let input = "Bonjour le monde".as_bytes();
-        let (text, enc) = Notepad::decode_bytes(input);
+        let (text, enc, has_bom) = Notepad::decode_bytes(input);
         assert_eq!(text, "Bonjour le monde");
         assert_eq!(enc, encoding_rs::UTF_8);
+        assert!(!has_bom);
     }
 
     #[test]
     fn decode_utf8_with_bom() {
         let mut input = vec![0xEF, 0xBB, 0xBF]; // UTF-8 BOM
         input.extend_from_slice("Hello".as_bytes());
-        let (text, enc) = Notepad::decode_bytes(&input);
+        let (text, enc, has_bom) = Notepad::decode_bytes(&input);
         assert_eq!(text, "Hello");
         assert_eq!(enc, encoding_rs::UTF_8);
+        assert!(has_bom);
     }
 
     #[test]
     fn decode_latin1_fallback() {
         // 0xE9 = 'é' in Windows-1252, but invalid in UTF-8
         let input = vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0xE9];
-        let (text, enc) = Notepad::decode_bytes(&input);
+        let (text, enc, has_bom) = Notepad::decode_bytes(&input);
         assert_eq!(text, "Helloé");
         assert_eq!(enc, encoding_rs::WINDOWS_1252);
+        assert!(!has_bom);
     }
 
     #[test]
     fn decode_utf16le_bom() {
         let mut input = vec![0xFF, 0xFE]; // UTF-16LE BOM
         input.extend_from_slice(&[0x48, 0x00, 0x69, 0x00]); // "Hi" in UTF-16LE
-        let (text, enc) = Notepad::decode_bytes(&input);
+        let (text, enc, has_bom) = Notepad::decode_bytes(&input);
         assert_eq!(text, "Hi");
         assert_eq!(enc, encoding_rs::UTF_16LE);
+        assert!(has_bom);
+    }
+
+    fn loaded_doc(bytes: &[u8]) -> Document {
+        let (text, encoding, has_bom) = Notepad::decode_bytes(bytes);
+        Document {
+            content: text_editor::Content::with_text(&text),
+            encoding,
+            has_bom,
+            ..Document::default()
+        }
+    }
+
+    #[test]
+    fn utf16le_file_round_trips() {
+        let mut input = vec![0xFF, 0xFE];
+        input.extend_from_slice(&[0x48, 0x00, 0x69, 0x00]); // "Hi"
+        assert_eq!(loaded_doc(&input).encode_content(), input);
+    }
+
+    #[test]
+    fn utf16be_file_round_trips() {
+        let mut input = vec![0xFE, 0xFF];
+        input.extend_from_slice(&[0x00, 0x48, 0x00, 0x69]); // "Hi"
+        assert_eq!(loaded_doc(&input).encode_content(), input);
+    }
+
+    #[test]
+    fn utf8_bom_file_round_trips() {
+        let mut input = vec![0xEF, 0xBB, 0xBF];
+        input.extend_from_slice("Bonjour".as_bytes());
+        assert_eq!(loaded_doc(&input).encode_content(), input);
+    }
+
+    #[test]
+    fn latin1_file_round_trips() {
+        let input = vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0xE9]; // "Helloé"
+        assert_eq!(loaded_doc(&input).encode_content(), input);
     }
 
     #[test]
