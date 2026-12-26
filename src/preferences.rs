@@ -1,13 +1,56 @@
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::{DEFAULT_FONT_SIZE, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH};
 
-fn dir() -> PathBuf {
+const APP_DIR_NAME: &str = "notepad";
+const PREFS_FILE: &str = "preferences.json";
+const SESSION_FILE: &str = "session.json";
+
+/// Picks the per-user config directory from the environment, falling back to
+/// `legacy` when nothing usable is set. Pure, so it can be tested.
+fn config_dir(env: impl Fn(&str) -> Option<PathBuf>, legacy: PathBuf) -> PathBuf {
+    let base = if cfg!(windows) {
+        env("APPDATA")
+    } else {
+        env("XDG_CONFIG_HOME")
+            .filter(|p| p.is_absolute())
+            .or_else(|| env("HOME").map(|home| home.join(".config")))
+    };
+    base.map(|base| base.join(APP_DIR_NAME)).unwrap_or(legacy)
+}
+
+/// Where settings used to live: next to the executable. Still read so an
+/// existing install keeps its settings, but never written to again — it fails
+/// under `Program Files`, which silently discarded every preference change.
+fn legacy_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = config_dir(
+            |key| std::env::var_os(key).map(PathBuf::from),
+            legacy_dir(),
+        );
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+}
+
+/// Reads `primary`, falling back to the pre-%APPDATA% location.
+fn load_json<T: Default + DeserializeOwned>(primary: &Path, legacy: &Path) -> T {
+    let path = if primary.exists() { primary } else { legacy };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 // --- User preferences ---
@@ -40,14 +83,11 @@ impl Default for UserPreferences {
 
 impl UserPreferences {
     pub fn path() -> PathBuf {
-        dir().join("preferences.json")
+        dir().join(PREFS_FILE)
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        load_json(&Self::path(), &legacy_dir().join(PREFS_FILE))
     }
 
     pub fn save(&self) {
@@ -74,14 +114,11 @@ pub struct SessionData {
 
 impl SessionData {
     pub fn path() -> PathBuf {
-        dir().join("session.json")
+        dir().join(SESSION_FILE)
     }
 
     pub fn load() -> Self {
-        std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        load_json(&Self::path(), &legacy_dir().join(SESSION_FILE))
     }
 
     pub fn save(&self) {
@@ -92,6 +129,9 @@ impl SessionData {
 
     pub fn clear() {
         let _ = std::fs::remove_file(Self::path());
+        // Also drop the pre-%APPDATA% copy, or it would be restored again on
+        // every launch until a new session happens to be saved over it.
+        let _ = std::fs::remove_file(legacy_dir().join(SESSION_FILE));
     }
 }
 
@@ -140,10 +180,106 @@ mod tests {
         assert!(prefs.restore_session);
     }
 
+    // --- config_dir ---
+
+    #[cfg(windows)]
     #[test]
-    fn load_missing_file_returns_defaults() {
-        let prefs = UserPreferences::load();
+    fn config_dir_uses_appdata() {
+        let dir = config_dir(
+            |key| (key == "APPDATA").then(|| PathBuf::from(r"C:\Users\x\AppData\Roaming")),
+            PathBuf::from("legacy"),
+        );
+        assert_eq!(dir, PathBuf::from(r"C:\Users\x\AppData\Roaming\notepad"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn config_dir_uses_xdg_config_home() {
+        let dir = config_dir(
+            |key| (key == "XDG_CONFIG_HOME").then(|| PathBuf::from("/home/x/.config")),
+            PathBuf::from("legacy"),
+        );
+        assert_eq!(dir, PathBuf::from("/home/x/.config/notepad"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn config_dir_falls_back_to_home() {
+        let dir = config_dir(
+            |key| (key == "HOME").then(|| PathBuf::from("/home/x")),
+            PathBuf::from("legacy"),
+        );
+        assert_eq!(dir, PathBuf::from("/home/x/.config/notepad"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn config_dir_ignores_relative_xdg() {
+        let dir = config_dir(
+            |key| match key {
+                "XDG_CONFIG_HOME" => Some(PathBuf::from("relative/path")),
+                "HOME" => Some(PathBuf::from("/home/x")),
+                _ => None,
+            },
+            PathBuf::from("legacy"),
+        );
+        assert_eq!(dir, PathBuf::from("/home/x/.config/notepad"));
+    }
+
+    #[test]
+    fn config_dir_falls_back_to_legacy_when_unset() {
+        let dir = config_dir(|_| None, PathBuf::from("legacy"));
+        assert_eq!(dir, PathBuf::from("legacy"));
+    }
+
+    #[test]
+    fn config_path_ends_in_app_dir() {
+        assert!(UserPreferences::path().ends_with("notepad/preferences.json"));
+        assert!(SessionData::path().ends_with("notepad/session.json"));
+    }
+
+    // --- load_json migration ---
+
+    fn tmp(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("notepad_prefs_{}_{tag}.json", std::process::id()))
+    }
+
+    #[test]
+    fn load_json_prefers_primary() {
+        let primary = tmp("primary");
+        let legacy = tmp("primary_legacy");
+        std::fs::write(&primary, r#"{"font_size":20.0}"#).unwrap();
+        std::fs::write(&legacy, r#"{"font_size":9.0}"#).unwrap();
+
+        let prefs: UserPreferences = load_json(&primary, &legacy);
+        assert_eq!(prefs.font_size, 20.0);
+
+        let _ = std::fs::remove_file(&primary);
+        let _ = std::fs::remove_file(&legacy);
+    }
+
+    #[test]
+    fn load_json_migrates_from_legacy() {
+        let primary = tmp("absent_primary");
+        let legacy = tmp("migrate_legacy");
+        let _ = std::fs::remove_file(&primary);
+        std::fs::write(&legacy, r#"{"font_size":22.0,"dark_mode":true}"#).unwrap();
+
+        let prefs: UserPreferences = load_json(&primary, &legacy);
+        assert_eq!(prefs.font_size, 22.0);
+        assert!(prefs.dark_mode);
+
+        let _ = std::fs::remove_file(&legacy);
+    }
+
+    #[test]
+    fn load_json_defaults_when_neither_exists() {
+        let missing = tmp("nothing_here");
+        let _ = std::fs::remove_file(&missing);
+
+        let prefs: UserPreferences = load_json(&missing, &missing);
         assert_eq!(prefs.font_size, DEFAULT_FONT_SIZE);
+        assert!(prefs.restore_session);
     }
 
     #[test]

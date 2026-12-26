@@ -51,6 +51,7 @@ Un éditeur de texte léger et multi-onglets construit avec **Rust** et [iced](h
 
 ### Préférences
 - Tous les paramètres sauvegardés dans `preferences.json` (thème, police, retour à la ligne, taille de fenêtre, restauration de session)
+- Stockés par utilisateur dans `%APPDATA%\notepad\` sous Windows, `$XDG_CONFIG_HOME/notepad/` (ou `~/.config/notepad/`) ailleurs. Les réglages d'une version antérieure situés à côté de l'exécutable sont migrés automatiquement au premier lancement.
 
 ---
 

@@ -51,6 +51,7 @@ A lightweight, multi-tab text editor built with **Rust** and [iced](https://gith
 
 ### Preferences
 - All settings persisted in `preferences.json` (theme, font, word wrap, window size, session restore)
+- Stored per user in `%APPDATA%\notepad\` on Windows, `$XDG_CONFIG_HOME/notepad/` (or `~/.config/notepad/`) elsewhere. Settings from an older version living next to the executable are migrated automatically on first launch.
 
 ---
 
