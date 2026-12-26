@@ -65,6 +65,8 @@ pub struct UserPreferences {
     pub window_width: f32,
     pub window_height: f32,
     pub restore_session: bool,
+    pub show_line_numbers: bool,
+    pub show_line_count: bool,
 }
 
 impl Default for UserPreferences {
@@ -77,6 +79,8 @@ impl Default for UserPreferences {
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             restore_session: true,
+            show_line_numbers: true,
+            show_line_count: true,
         }
     }
 }
@@ -149,6 +153,8 @@ mod tests {
         assert_eq!(prefs.window_width, DEFAULT_WINDOW_WIDTH);
         assert_eq!(prefs.window_height, DEFAULT_WINDOW_HEIGHT);
         assert!(prefs.restore_session);
+        assert!(prefs.show_line_numbers);
+        assert!(prefs.show_line_count);
     }
 
     #[test]
@@ -161,6 +167,8 @@ mod tests {
             window_width: 1024.0,
             window_height: 768.0,
             restore_session: false,
+            show_line_numbers: false,
+            show_line_count: false,
         };
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: UserPreferences = serde_json::from_str(&json).unwrap();
@@ -170,14 +178,18 @@ mod tests {
         assert_eq!(restored.window_width, 1024.0);
         assert_eq!(restored.window_height, 768.0);
         assert!(!restored.restore_session);
+        assert!(!restored.show_line_numbers);
+        assert!(!restored.show_line_count);
     }
 
     #[test]
     fn serde_backwards_compat() {
-        // Old preferences.json without restore_session should deserialize with default
+        // Old preferences.json without the newer keys deserializes with defaults
         let json = r#"{"font_size":14.0,"dark_mode":false,"word_wrap":true,"window_width":800.0,"window_height":600.0}"#;
         let prefs: UserPreferences = serde_json::from_str(json).unwrap();
         assert!(prefs.restore_session);
+        assert!(prefs.show_line_numbers, "gutter stays on for existing users");
+        assert!(prefs.show_line_count, "counter stays on for existing users");
     }
 
     // --- config_dir ---

@@ -644,6 +644,14 @@ impl Notepad {
                 self.word_wrap = !self.word_wrap;
                 self.save_preferences();
             }
+            ViewMsg::ToggleLineNumbers => {
+                self.show_line_numbers = !self.show_line_numbers;
+                self.save_preferences();
+            }
+            ViewMsg::ToggleLineCount => {
+                self.show_line_count = !self.show_line_count;
+                self.save_preferences();
+            }
         }
         Task::none()
     }
@@ -676,6 +684,14 @@ impl Notepad {
                 if !v {
                     SessionData::clear();
                 }
+            }
+            SettingsMsg::SetLineNumbers(v) => {
+                self.show_line_numbers = v;
+                self.save_preferences();
+            }
+            SettingsMsg::SetLineCount(v) => {
+                self.show_line_count = v;
+                self.save_preferences();
             }
         }
         Task::none()
@@ -883,6 +899,8 @@ impl Notepad {
             window_width: self.window_width,
             window_height: self.window_height,
             restore_session: self.restore_session,
+            show_line_numbers: self.show_line_numbers,
+            show_line_count: self.show_line_count,
         }
         .save();
     }

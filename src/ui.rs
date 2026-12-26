@@ -379,8 +379,6 @@ impl Notepad {
 
         // --- Editor with line numbers ---
         let total_lines = doc.content.line_count();
-        let digits = total_lines.max(1).to_string().len().max(3);
-        let gutter_width = digits as f32 * self.font_size * 0.6 + 20.0;
         let line_number_color = iced::Color { a: 0.45, ..bg_text };
 
         let font_name: &'static str = crate::FONT_FAMILIES
@@ -396,37 +394,42 @@ impl Notepad {
         let scroll_line = doc.scroll_offset as usize;
         let visible_end = (scroll_line + visible_lines).min(total_lines);
 
-        let mut line_nums = Column::new();
-        for i in (scroll_line + 1)..=visible_end {
-            line_nums = line_nums.push(
-                container(
-                    text(i.to_string())
-                        .font(editor_font)
-                        .size(self.font_size)
-                        .color(line_number_color),
-                )
-                .width(gutter_width)
-                .align_x(iced::Alignment::End)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 8.0,
-                    bottom: 0.0,
-                    left: 4.0,
-                }),
-            );
-        }
+        let gutter = self.show_line_numbers.then(|| {
+            let digits = total_lines.max(1).to_string().len().max(3);
+            let gutter_width = digits as f32 * self.font_size * 0.6 + 20.0;
 
-        let gutter_container = container(
-            container(line_nums).padding(Padding {
-                top: 10.0,
-                right: 0.0,
-                bottom: 10.0,
-                left: 0.0,
-            }),
-        )
-        .style(bar_style(bg_weak, bg_strong))
-        .height(Length::Fill)
-        .clip(true);
+            let mut line_nums = Column::new();
+            for i in (scroll_line + 1)..=visible_end {
+                line_nums = line_nums.push(
+                    container(
+                        text(i.to_string())
+                            .font(editor_font)
+                            .size(self.font_size)
+                            .color(line_number_color),
+                    )
+                    .width(gutter_width)
+                    .align_x(iced::Alignment::End)
+                    .padding(Padding {
+                        top: 0.0,
+                        right: 8.0,
+                        bottom: 0.0,
+                        left: 4.0,
+                    }),
+                );
+            }
+
+            container(
+                container(line_nums).padding(Padding {
+                    top: 10.0,
+                    right: 0.0,
+                    bottom: 10.0,
+                    left: 0.0,
+                }),
+            )
+            .style(bar_style(bg_weak, bg_strong))
+            .height(Length::Fill)
+            .clip(true)
+        });
 
         let editor = text_editor(&doc.content)
             .on_action(Message::EditorAction)
@@ -519,12 +522,16 @@ impl Notepad {
         )
         .on_press(Message::ScrollbarClick(click_ratio));
 
-        let editor_row = Row::new()
-            .push(gutter_container)
-            .push(editor_area)
-            .push(scrollbar_track)
-            .height(Length::Fill);
-        layout = layout.push(editor_row);
+        let mut editor_row = Row::new();
+        if let Some(gutter) = gutter {
+            editor_row = editor_row.push(gutter);
+        }
+        layout = layout.push(
+            editor_row
+                .push(editor_area)
+                .push(scrollbar_track)
+                .height(Length::Fill),
+        );
 
         // --- Status bar ---
         let cursor_pos = doc.content.cursor().position;
@@ -558,9 +565,15 @@ impl Notepad {
             .push(Space::new().width(Length::Fill))
             .push(text(format!("{} mots", word_count)).size(11))
             .push(container(text("|").size(11)).padding([0, 8]))
-            .push(text(format!("{} caractères", char_count)).size(11))
-            .push(container(text("|").size(11)).padding([0, 8]))
-            .push(text(format!("{} lignes", line_count)).size(11))
+            .push(text(format!("{} caractères", char_count)).size(11));
+
+        if self.show_line_count {
+            status_row = status_row
+                .push(container(text("|").size(11)).padding([0, 8]))
+                .push(text(format!("{} lignes", line_count)).size(11));
+        }
+
+        status_row = status_row
             .push(container(text("|").size(11)).padding([0, 8]))
             .push(text(format!("Zoom: {}%", zoom_pct)).size(11))
             .push(container(text("|").size(11)).padding([0, 8]))
@@ -693,6 +706,16 @@ impl Notepad {
                     } else {
                         "Retour à la ligne"
                     };
+                    let numbers_label = if self.show_line_numbers {
+                        "Masquer les numéros de ligne"
+                    } else {
+                        "Afficher les numéros de ligne"
+                    };
+                    let count_label = if self.show_line_count {
+                        "Masquer le compteur de lignes"
+                    } else {
+                        "Afficher le compteur de lignes"
+                    };
                     vec![
                         menu_item_widget(
                             theme_label,
@@ -704,6 +727,18 @@ impl Notepad {
                             wrap_label,
                             "Alt+Z",
                             Message::View(ViewMsg::ToggleWordWrap),
+                            shortcut_color,
+                        ),
+                        menu_item_widget(
+                            numbers_label,
+                            "",
+                            Message::View(ViewMsg::ToggleLineNumbers),
+                            shortcut_color,
+                        ),
+                        menu_item_widget(
+                            count_label,
+                            "",
+                            Message::View(ViewMsg::ToggleLineCount),
                             shortcut_color,
                         ),
                         menu_item_widget(
@@ -910,6 +945,52 @@ impl Notepad {
                 .align_y(iced::Alignment::Center)
                 .width(Length::Fill);
 
+            // Line number gutter toggle
+            let numbers_btn_label = if self.show_line_numbers {
+                "Activé"
+            } else {
+                "Désactivé"
+            };
+            let numbers_row = Row::new()
+                .push(
+                    text("Numéros de ligne")
+                        .size(14)
+                        .width(Length::FillPortion(1)),
+                )
+                .push(
+                    button(text(numbers_btn_label).size(13))
+                        .on_press(Message::Settings(SettingsMsg::SetLineNumbers(
+                            !self.show_line_numbers,
+                        )))
+                        .style(button::secondary)
+                        .padding(Padding::from([4, 16])),
+                )
+                .align_y(iced::Alignment::Center)
+                .width(Length::Fill);
+
+            // Status bar line counter toggle
+            let count_btn_label = if self.show_line_count {
+                "Activé"
+            } else {
+                "Désactivé"
+            };
+            let count_row = Row::new()
+                .push(
+                    text("Compteur de lignes")
+                        .size(14)
+                        .width(Length::FillPortion(1)),
+                )
+                .push(
+                    button(text(count_btn_label).size(13))
+                        .on_press(Message::Settings(SettingsMsg::SetLineCount(
+                            !self.show_line_count,
+                        )))
+                        .style(button::secondary)
+                        .padding(Padding::from([4, 16])),
+                )
+                .align_y(iced::Alignment::Center)
+                .width(Length::Fill);
+
             // Session restore toggle
             let session_btn_label = if self.restore_session {
                 "Activé"
@@ -942,6 +1023,10 @@ impl Notepad {
                     .push(font_row)
                     .push(Space::new().height(12))
                     .push(wrap_row)
+                    .push(Space::new().height(12))
+                    .push(numbers_row)
+                    .push(Space::new().height(12))
+                    .push(count_row)
                     .push(Space::new().height(12))
                     .push(session_row)
                     .width(350),

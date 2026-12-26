@@ -30,6 +30,7 @@ A lightweight, multi-tab text editor built with **Rust** and [iced](https://gith
 - Word wrap toggle (`Alt+Z`)
 - Zoom In/Out/Reset (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`, or `Ctrl+Mouse Wheel`)
 - Line numbers, custom scrollbar
+- Line number gutter and status bar line counter can each be hidden independently (View menu or Settings)
 
 ### Format
 - Font family selection (Consolas, Courier New, Cascadia Code, Lucida Console, Segoe UI, Arial, Times New Roman)

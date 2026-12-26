@@ -30,6 +30,7 @@ Un éditeur de texte léger et multi-onglets construit avec **Rust** et [iced](h
 - Retour à la ligne (`Alt+Z`)
 - Zoom avant/arrière/réinitialiser (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`, ou `Ctrl+Molette`)
 - Numéros de ligne, barre de défilement personnalisée
+- La gouttière de numéros de ligne et le compteur de lignes de la barre de statut peuvent être masqués indépendamment (menu Affichage ou Paramètres)
 
 ### Format
 - Choix de la police (Consolas, Courier New, Cascadia Code, Lucida Console, Segoe UI, Arial, Times New Roman)

@@ -224,6 +224,8 @@ pub enum ViewMsg {
     ZoomReset,
     ToggleDarkMode,
     ToggleWordWrap,
+    ToggleLineNumbers,
+    ToggleLineCount,
 }
 
 #[derive(Debug, Clone)]
@@ -234,6 +236,8 @@ pub enum SettingsMsg {
     SetFontSize(f32),
     SetWordWrap(bool),
     SetRestoreSession(bool),
+    SetLineNumbers(bool),
+    SetLineCount(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -304,6 +308,8 @@ pub struct Notepad {
     pub window_width: f32,
     pub window_height: f32,
     pub restore_session: bool,
+    pub show_line_numbers: bool,
+    pub show_line_count: bool,
 
     // Find & Replace (shared across tabs)
     pub show_find: bool,
@@ -344,6 +350,8 @@ impl Default for Notepad {
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             restore_session: true,
+            show_line_numbers: true,
+            show_line_count: true,
             show_find: false,
             show_replace: false,
             find_query: String::new(),
@@ -379,6 +387,8 @@ impl Notepad {
             window_width: prefs.window_width,
             window_height: prefs.window_height,
             restore_session: prefs.restore_session,
+            show_line_numbers: prefs.show_line_numbers,
+            show_line_count: prefs.show_line_count,
             ..Self::default()
         };
 
