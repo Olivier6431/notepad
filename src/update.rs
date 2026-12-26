@@ -100,7 +100,6 @@ impl Notepad {
             | Message::Search(SearchMsg::GoToInputChanged(_))
             | Message::File(FileMsg::AutoSave)
             | Message::File(FileMsg::CheckExternalChanges)
-            | Message::Settings(_)
             | Message::ScrollbarClick(_) => {}
             _ => {
                 self.active_menu = None;
@@ -1852,6 +1851,20 @@ mod tests {
     fn latin1_file_round_trips() {
         let input = vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0xE9]; // "Helloé"
         assert_eq!(loaded_doc(&input).encode_content(), input);
+    }
+
+    #[test]
+    fn opening_settings_closes_the_menu() {
+        let mut n = Notepad::test_default();
+        n.active_menu = Some(crate::app::Menu::View);
+
+        let _ = n.update(Message::Settings(SettingsMsg::Open));
+
+        assert!(n.show_settings);
+        assert!(
+            n.active_menu.is_none(),
+            "the dropdown would stay visible behind the modal"
+        );
     }
 
     // ============================
