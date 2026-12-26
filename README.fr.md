@@ -36,6 +36,7 @@ Un éditeur de texte léger et multi-onglets construit avec **Rust** et [iced](h
 - Taille de police ajustable (8 - 40pt)
 
 ### Gestion des fichiers
+- Ouverture de fichiers depuis la ligne de commande : `notepad.exe fichier.txt autre.txt` (un onglet par fichier, ajoutés après la session restaurée). Un chemin qui n'existe pas encore ouvre un nouveau document prêt à y être enregistré.
 - Sauvegarde automatique toutes les 30 secondes
 - Détection des modifications externes avec option de rechargement
 - Détection automatique de l'encodage : UTF-8, UTF-16 (BOM), Windows-1252

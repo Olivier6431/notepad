@@ -28,7 +28,15 @@ pub const FONT_FAMILIES: &[&str] = &[
 
 fn main() -> iced::Result {
     let prefs = UserPreferences::load();
-    iced::application(Notepad::new, Notepad::update, Notepad::view)
+    let cli_files: Vec<std::path::PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .collect();
+    iced::application(
+        move || Notepad::new(&cli_files),
+        Notepad::update,
+        Notepad::view,
+    )
         .title(Notepad::title)
         .theme(Notepad::theme)
         .subscription(Notepad::subscription)

@@ -368,7 +368,7 @@ impl Notepad {
         Self::default()
     }
 
-    pub fn new() -> (Self, Task<Message>) {
+    pub fn new(cli_files: &[PathBuf]) -> (Self, Task<Message>) {
         let prefs = UserPreferences::load();
         let mut notepad = Self {
             font_size: prefs.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
@@ -389,7 +389,41 @@ impl Notepad {
             }
         }
 
+        notepad.open_cli_files(cli_files);
+
         (notepad, Task::none())
+    }
+
+    /// Opens each path given on the command line in its own tab, appended after
+    /// any restored session so nothing the user had open is hidden.
+    fn open_cli_files(&mut self, files: &[PathBuf]) {
+        for path in files {
+            if path.is_dir() {
+                continue;
+            }
+
+            // Don't leave the startup "Sans titre" tab behind
+            let reuse = self.tabs.len() == 1
+                && !self.tabs[0].is_modified
+                && self.tabs[0].file_path.is_none()
+                && self.tabs[0].content.text().is_empty();
+            if !reuse {
+                self.tabs.push(Document::default());
+            }
+            self.active_tab = self.tabs.len() - 1;
+
+            match std::fs::metadata(path).map(|m| m.len() / (1024 * 1024)) {
+                Ok(size_mb) if size_mb > FILE_SIZE_LIMIT_MB => {
+                    // Leave file_path unset so Ctrl+S can't truncate the file
+                    self.active_doc_mut().status_message = Some(format!(
+                        "Fichier trop volumineux ({size_mb} Mo, limite {FILE_SIZE_LIMIT_MB} Mo)"
+                    ));
+                }
+                Ok(_) => self.load_from_file_silent(path.clone()),
+                // No metadata: treat it as a file to create, like `notepad new.txt`
+                Err(_) => self.active_doc_mut().file_path = Some(path.clone()),
+            }
+        }
     }
 
     fn restore_session_data(&mut self, session: &SessionData) {
@@ -689,5 +723,89 @@ mod tests {
         doc.file_path = Some(PathBuf::from("/tmp/test.txt"));
         doc.is_modified = true;
         assert_eq!(n.title(), "test.txt * - Notepad");
+    }
+
+    // --- Notepad::open_cli_files ---
+
+    fn temp_path(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("notepad_cli_{}_{tag}.txt", std::process::id()))
+    }
+
+    fn temp_file(tag: &str, contents: &str) -> PathBuf {
+        let path = temp_path(tag);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn cli_file_reuses_startup_tab() {
+        let path = temp_file("reuse", "hello");
+        let mut n = Notepad::test_default();
+        n.open_cli_files(std::slice::from_ref(&path));
+
+        assert_eq!(n.tabs.len(), 1);
+        assert_eq!(n.active_doc().file_path.as_ref(), Some(&path));
+        assert_eq!(n.active_doc().content.text().trim_end(), "hello");
+        assert!(!n.active_doc().is_modified);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cli_opens_one_tab_per_file() {
+        let a = temp_file("multi_a", "aaa");
+        let b = temp_file("multi_b", "bbb");
+        let mut n = Notepad::test_default();
+        n.open_cli_files(&[a.clone(), b.clone()]);
+
+        assert_eq!(n.tabs.len(), 2);
+        assert_eq!(n.active_tab, 1);
+        assert_eq!(n.tabs[0].content.text().trim_end(), "aaa");
+        assert_eq!(n.tabs[1].content.text().trim_end(), "bbb");
+
+        let _ = std::fs::remove_file(&a);
+        let _ = std::fs::remove_file(&b);
+    }
+
+    #[test]
+    fn cli_missing_file_becomes_new_document() {
+        let path = temp_path("absent");
+        let _ = std::fs::remove_file(&path);
+
+        let mut n = Notepad::test_default();
+        n.open_cli_files(std::slice::from_ref(&path));
+
+        assert_eq!(n.tabs.len(), 1);
+        assert_eq!(n.active_doc().file_path.as_ref(), Some(&path));
+        assert!(n.active_doc().content.text().is_empty());
+        assert!(!n.active_doc().is_modified);
+    }
+
+    #[test]
+    fn cli_skips_directories() {
+        let mut n = Notepad::test_default();
+        n.open_cli_files(&[std::env::temp_dir()]);
+
+        assert_eq!(n.tabs.len(), 1);
+        assert!(n.active_doc().file_path.is_none());
+    }
+
+    #[test]
+    fn cli_file_appends_after_restored_tabs() {
+        let path = temp_file("append", "from cli");
+        let mut n = Notepad::test_default();
+        // Stand in for a restored session holding unsaved work
+        n.tabs[0].content = text_editor::Content::with_text("restored work");
+        n.tabs[0].is_modified = true;
+
+        n.open_cli_files(std::slice::from_ref(&path));
+
+        assert_eq!(n.tabs.len(), 2);
+        assert_eq!(n.active_tab, 1);
+        assert_eq!(n.tabs[0].content.text().trim_end(), "restored work");
+        assert!(n.tabs[0].is_modified);
+        assert_eq!(n.tabs[1].file_path.as_ref(), Some(&path));
+
+        let _ = std::fs::remove_file(&path);
     }
 }
