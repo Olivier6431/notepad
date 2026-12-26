@@ -183,6 +183,7 @@ pub enum FileMsg {
     AutoSave,
     CheckExternalChanges,
     ReloadFile(usize),
+    ConfirmReloadResult(bool, usize),
     IgnoreExternalChange(usize),
 }
 

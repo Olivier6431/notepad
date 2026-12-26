@@ -2,9 +2,9 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::widget::{operation, text_editor};
 use iced::{Event, Task};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use crate::app::{
     find_input_id, goto_input_id, Document, EditMsg, FileMsg, FormatMsg, LineEnding, MenuMsg,
@@ -63,6 +63,19 @@ fn format_local_datetime(unix_secs: u64) -> String {
     let y = if m <= 2 { y + 1 } else { y };
 
     format!("{:02}:{:02} {:02}/{:02}/{:04}", hours, minutes, d, m, y)
+}
+
+/// True when the file has a newer mtime than the one we recorded at the last
+/// read or write, i.e. another program wrote to it behind our back.
+fn changed_on_disk(path: &Path, last_known: Option<SystemTime>) -> bool {
+    match (
+        std::fs::metadata(path).and_then(|m| m.modified()),
+        last_known,
+    ) {
+        (Ok(current), Some(known)) => current > known,
+        // Unreadable mtime, or we never had one: nothing to compare against
+        _ => false,
+    }
 }
 
 fn byte_pos_to_line_col(text: &str, byte_pos: usize) -> (usize, usize) {
@@ -265,21 +278,34 @@ impl Notepad {
             }
             FileMsg::AutoSave => {
                 for doc in &mut self.tabs {
-                    if doc.is_modified {
-                        if let Some(path) = doc.file_path.clone() {
-                            if std::fs::write(&path, doc.encode_content()).is_ok() {
-                                doc.is_modified = false;
-                                doc.last_file_modified = std::fs::metadata(&path)
-                                    .ok()
-                                    .and_then(|m| m.modified().ok());
-                                let name = path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
-                                    .unwrap_or("fichier")
-                                    .to_string();
-                                doc.status_message = Some(format!("Enregistré : {name}"));
-                            }
-                        }
+                    if !doc.is_modified {
+                        continue;
+                    }
+                    let Some(path) = doc.file_path.clone() else {
+                        continue;
+                    };
+                    // Autosave must never overwrite an edit made by another
+                    // program. The 5s poll may not have run yet, so re-check the
+                    // mtime here and raise the banner instead of writing — the
+                    // user then picks Recharger or Ignorer.
+                    if doc.externally_modified {
+                        continue;
+                    }
+                    if changed_on_disk(&path, doc.last_file_modified) {
+                        doc.externally_modified = true;
+                        continue;
+                    }
+                    if std::fs::write(&path, doc.encode_content()).is_ok() {
+                        doc.is_modified = false;
+                        doc.last_file_modified = std::fs::metadata(&path)
+                            .ok()
+                            .and_then(|m| m.modified().ok());
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("fichier")
+                            .to_string();
+                        doc.status_message = Some(format!("Enregistré : {name}"));
                     }
                 }
                 Task::none()
@@ -319,10 +345,23 @@ impl Notepad {
                 Task::none()
             }
             FileMsg::ReloadFile(idx) => {
-                if let Some(path) = self.tabs.get(idx).and_then(|d| d.file_path.clone()) {
-                    self.active_tab = idx;
-                    self.tabs[idx].externally_modified = false;
-                    self.load_from_file(path);
+                // Reloading drops whatever the user typed, so ask first — this
+                // banner is exactly where a conflict lands.
+                if self.tabs.get(idx).is_some_and(|d| d.is_modified) {
+                    return Self::confirm_discard(
+                        "Ce document a des modifications non enregistrées. \
+                         Les abandonner et recharger depuis le disque ?",
+                        move |confirmed| {
+                            Message::File(FileMsg::ConfirmReloadResult(confirmed, idx))
+                        },
+                    );
+                }
+                self.reload_file(idx);
+                Task::none()
+            }
+            FileMsg::ConfirmReloadResult(confirmed, idx) => {
+                if confirmed {
+                    self.reload_file(idx);
                 }
                 Task::none()
             }
@@ -336,6 +375,14 @@ impl Notepad {
                 }
                 Task::none()
             }
+        }
+    }
+
+    fn reload_file(&mut self, idx: usize) {
+        if let Some(path) = self.tabs.get(idx).and_then(|d| d.file_path.clone()) {
+            self.active_tab = idx;
+            self.tabs[idx].externally_modified = false;
+            self.load_from_file(path);
         }
     }
 
@@ -1787,6 +1834,138 @@ mod tests {
     fn latin1_file_round_trips() {
         let input = vec![0x48, 0x65, 0x6C, 0x6C, 0x6F, 0xE9]; // "Helloé"
         assert_eq!(loaded_doc(&input).encode_content(), input);
+    }
+
+    // ============================
+    // Autosave conflict safety
+    // ============================
+
+    fn temp_file(tag: &str, contents: &str) -> PathBuf {
+        let path = std::env::temp_dir()
+            .join(format!("notepad_autosave_{}_{tag}.txt", std::process::id()));
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn mtime(path: &Path) -> SystemTime {
+        std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn notepad_with_file(path: &Path, text: &str, last_known: Option<SystemTime>) -> Notepad {
+        let mut n = Notepad::test_default();
+        let doc = n.active_doc_mut();
+        doc.content = text_editor::Content::with_text(text);
+        doc.file_path = Some(path.to_path_buf());
+        doc.is_modified = true;
+        doc.last_file_modified = last_known;
+        n
+    }
+
+    #[test]
+    fn changed_on_disk_false_when_mtime_matches() {
+        let path = temp_file("match", "x");
+        assert!(!changed_on_disk(&path, Some(mtime(&path))));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn changed_on_disk_true_when_file_is_newer() {
+        let path = temp_file("newer", "x");
+        assert!(changed_on_disk(&path, Some(SystemTime::UNIX_EPOCH)));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn changed_on_disk_false_without_recorded_mtime() {
+        let path = temp_file("nomtime", "x");
+        assert!(!changed_on_disk(&path, None));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn changed_on_disk_false_when_file_missing() {
+        let path = std::env::temp_dir()
+            .join(format!("notepad_autosave_{}_gone.txt", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(!changed_on_disk(&path, Some(SystemTime::UNIX_EPOCH)));
+    }
+
+    #[test]
+    fn autosave_writes_when_file_untouched() {
+        let path = temp_file("write", "old");
+        let mut n = notepad_with_file(&path, "new content", Some(mtime(&path)));
+
+        let _ = n.handle_file(FileMsg::AutoSave);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().trim_end(),
+            "new content"
+        );
+        assert!(!n.active_doc().is_modified);
+        assert!(!n.active_doc().externally_modified);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn autosave_refuses_to_clobber_external_edit() {
+        let path = temp_file("clobber", "written by another program");
+        // Pretend we last read the file long before it was touched
+        let mut n = notepad_with_file(&path, "our edits", Some(SystemTime::UNIX_EPOCH));
+
+        let _ = n.handle_file(FileMsg::AutoSave);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "written by another program"
+        );
+        assert!(n.active_doc().is_modified, "edits must be kept");
+        assert!(n.active_doc().externally_modified, "banner must be raised");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn autosave_skips_already_flagged_document() {
+        let path = temp_file("flagged", "on disk");
+        let mut n = notepad_with_file(&path, "our edits", Some(mtime(&path)));
+        n.active_doc_mut().externally_modified = true;
+
+        let _ = n.handle_file(FileMsg::AutoSave);
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "on disk");
+        assert!(n.active_doc().is_modified);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn declined_reload_keeps_edits() {
+        let path = temp_file("decline", "on disk");
+        let mut n = notepad_with_file(&path, "our edits", Some(SystemTime::UNIX_EPOCH));
+        n.active_doc_mut().externally_modified = true;
+
+        let _ = n.handle_file(FileMsg::ConfirmReloadResult(false, 0));
+
+        assert_eq!(n.active_doc().content.text().trim_end(), "our edits");
+        assert!(n.active_doc().is_modified);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn confirmed_reload_replaces_content_from_disk() {
+        let path = temp_file("confirm", "on disk");
+        let mut n = notepad_with_file(&path, "our edits", Some(SystemTime::UNIX_EPOCH));
+        n.active_doc_mut().externally_modified = true;
+
+        let _ = n.handle_file(FileMsg::ConfirmReloadResult(true, 0));
+
+        assert_eq!(n.active_doc().content.text().trim_end(), "on disk");
+        assert!(!n.active_doc().is_modified);
+        assert!(!n.active_doc().externally_modified);
+
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

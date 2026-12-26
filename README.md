@@ -37,8 +37,8 @@ A lightweight, multi-tab text editor built with **Rust** and [iced](https://gith
 
 ### File Handling
 - Open files from the command line: `notepad.exe file.txt other.txt` (one tab per file, appended after any restored session). A path that does not exist yet opens as a new document ready to be saved there.
-- Auto-save every 30 seconds
-- External file change detection with reload/ignore prompt
+- Auto-save every 30 seconds, skipped for any file another program has changed so it is never silently overwritten
+- External file change detection with reload/ignore prompt; reloading asks before discarding unsaved changes
 - Encoding auto-detection: UTF-8, UTF-16 (BOM), Windows-1252 fallback
 - Line ending detection (LF / CRLF)
 - Large file support (warning at 50 MB, limit at 500 MB)
